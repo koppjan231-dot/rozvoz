@@ -1,0 +1,228 @@
+HTML
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Moje Souvislá Trasa</title>
+    
+    <link rel="manifest" href="data:application/manifest+json,{%22name%22:%22Moje%20Trasa%22,%22short_name%22:%22Trasa%22,%22start_url%22:%22.%22,%22display%22:%22standalone%22,%22background_color%22:%22%23f8f9fa%22,%22theme_color%22:%22%23007bff%22,%22orientation%22:%22portrait%22}" />
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        :root {
+            --primary: #007bff;
+            --success: #28a745;
+            --danger: #dc3545;
+            --bg: #f8f9fa;
+        }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 15px; background: var(--bg); margin: 0; color: #333; user-select: none; }
+        h2, h3 { margin-top: 0; }
+        .setup-screen, .app-screen { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.08); margin-bottom: 20px; }
+        textarea { width: 100%; height: 180px; margin: 10px 0; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+        button { width: 100%; padding: 16px; font-size: 18px; font-weight: bold; border: none; border-radius: 10px; cursor: pointer; margin-bottom: 10px; transition: transform 0.1s; }
+        button:active { transform: scale(0.95); }
+        .btn-primary { background: var(--primary); color: white; }
+        .btn-success { background: var(--success); color: white; }
+        .btn-danger { background: var(--danger); color: white; }
+        .btn-secondary { background: #6c757d; color: white; }
+        
+        .address-list { margin-top: 20px; }
+        .address-card { background: #fff; padding: 12px; margin-bottom: 8px; border-radius: 8px; border: 1px solid #e0e0e0; border-left: 5px solid #ccc; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+        .address-card.in-chunk { border-left-color: var(--primary); background: #e7f1ff; font-weight: bold; }
+        .address-card.done { border-left-color: var(--success); opacity: 0.4; background: #f1f9f1; font-weight: normal; }
+        .address-card.skipped { border-left-color: var(--danger); opacity: 0.4; background: #fff5f5; text-decoration: line-through; font-weight: normal; }
+        
+        .skip-btn-small { background: var(--danger); color: white; padding: 6px 10px; font-size: 12px; border-radius: 5px; width: auto; margin: 0; }
+        .hidden { display: none; }
+        .ocr-loading { color: var(--primary); font-weight: bold; text-align: center; margin: 10px 0; padding: 10px; background: #e7f1ff; border-radius: 6px; }
+        .sticky-controls { position: fixed; bottom: 0; left: 0; right: 0; background: white; padding: 20px; box-shadow: 0 -5px 15px rgba(0,0,0,0.1); border-top-left-radius: 20px; border-top-right-radius: 20px; z-index: 1000; }
+        .pad-bottom { padding-bottom: 160px; }
+    </style>
+</head>
+<body>
+
+    <!-- 1. OBRAZOVKA: SETUP -->
+    <div id="setup-screen" class="setup-screen">
+        <h2>Příprava rozvozu</h2>
+        <p>Vlož adresy z papíru (každá na nový řádek) nebo vyfoť.</p>
+        
+        <label for="ocr-input" style="display: block; margin-bottom: 12px; font-weight: bold; background: #e9ecef; padding: 12px; border-radius: 8px; text-align: center; border: 2px dashed #ccc; cursor: pointer;">
+            📷 VYFOTIT SEZNAM Z PAPÍRU
+        </label>
+        <input type="file" id="ocr-input" accept="image/*" capture="environment" style="display: none;">
+        <div id="ocr-status" class="ocr-loading hidden">Chroustám text z fotky, vteřinku...</div>
+
+        <textarea id="addresses-input" placeholder="Ulice 1, Město&#10;Ulice 2, Město&#10;Ulice 3, Město"></textarea>
+        
+        <button class="btn-primary" onclick="startRoute()">Načíst trasy</button>
+    </div>
+
+    <!-- 2. OBRAZOVKA: NAVIGACE -->
+    <div id="app-screen" class="app-screen hidden pad-bottom">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+            <h3 id="progress-text" style="margin: 0; color: #6c757d;">Blok trasy</h3>
+            <button class="btn-secondary" style="width: auto; padding: 6px 12px; font-size: 13px; margin: 0;" onclick="resetApp()">Nový seznam</button>
+        </div>
+        
+        <div id="route-container" class="address-list"></div>
+
+        <!-- Fixní panel pro otevření celé trasy najednou -->
+        <div class="sticky-controls">
+            <button class="btn-success" style="margin: 0; font-size: 19px;" onclick="openCurrentChunkInMaps()">👉 OTEVŘÍT TRASU V MAPÁCH 🗺️</button>
+        </div>
+    </div>
+
+    <script>
+        let routeData = {
+            addresses: [],
+            states: [] // 'pending', 'done', 'skipped'
+        };
+        const CHUNK_SIZE = 9; // Google Maps limit na počet zastávek v jedné URL
+
+        window.onload = function() {
+            const savedData = localStorage.getItem('rozvoz_chunk_data');
+            if (savedData) {
+                routeData = JSON.parse(savedData);
+                showAppScreen();
+                renderRoute();
+            }
+            document.getElementById('ocr-input').addEventListener('change', handleOCR);
+        };
+
+        function saveToStorage() {
+            localStorage.setItem('rozvoz_chunk_data', JSON.stringify(routeData));
+        }
+
+        function handleOCR(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const statusDiv = document.getElementById('ocr-status');
+            statusDiv.classList.remove('hidden');
+            Tesseract.recognize(file, 'ces').then(({ data: { text } }) => {
+                statusDiv.classList.add('hidden');
+                const cleanedText = text.split('\n').filter(line => line.trim().length > 3).join('\n');
+                document.getElementById('addresses-input').value += (document.getElementById('addresses-input').value ? '\n' : '') + cleanedText;
+            }).catch(() => { statusDiv.classList.add('hidden'); alert('Chyba při čtení textu.'); });
+        }
+
+        function startRoute() {
+            const text = document.getElementById('addresses-input').value;
+            const rawLines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+            if (rawLines.length === 0) return alert('Zadej adresy!');
+
+            routeData.addresses = rawLines;
+            routeData.states = new Array(rawLines.length).fill('pending');
+            saveToStorage();
+            showAppScreen();
+            renderRoute();
+        }
+
+        function showAppScreen() {
+            document.getElementById('setup-screen').classList.add('hidden');
+            document.getElementById('app-screen').classList.remove('hidden');
+        }
+
+        // Získat indexy adres, které se mají jet v aktuálním bloku (prvních X 'pending' adres)
+        function getCurrentChunkIndices() {
+            let indices = [];
+            for (let i = 0; i < routeData.addresses.length; i++) {
+                if (routeData.states[i] === 'pending') {
+                    indices.push(i);
+                    if (indices.length === CHUNK_SIZE) break;
+                }
+            }
+            return indices;
+        }
+
+        function renderRoute() {
+            const container = document.getElementById('route-container');
+            container.innerHTML = '';
+            
+            const activeIndices = getCurrentChunkIndices();
+            
+            if (activeIndices.length === 0) {
+                document.getElementById('progress-text').innerText = "Vše hotovo! 🎉";
+                document.querySelector('.sticky-controls').innerHTML = '<button class="btn-primary" onclick="resetApp()">Začít nový rozvoz</button>';
+            } else {
+                document.getElementById('progress-text').innerText = `Aktuální blok: dalších ${activeIndices.length} zastávek`;
+            }
+
+            routeData.addresses.forEach((addr, index) => {
+                const card = document.createElement('div');
+                let statusClass = routeData.states[index];
+                
+                // Pokud je adresa v aktuálně generovaném bloku do map
+                if (activeIndices.includes(index)) {
+                    statusClass = 'in-chunk';
+                }
+
+                card.className = `address-card ${statusClass}`;
+                
+                let htmlContent = `<div><strong>${index + 1}.</strong> ${addr}</div>`;
+                
+                // Tlačítko na přeskočení/vyhození z trasy ukazujeme jen u aktivního bloku nebo neodbavených věcí
+                if (routeData.states[index] === 'pending') {
+                    htmlContent += `<button class="skip-btn-small" onclick="skipAddress(${index})">Zrušit</button>`;
+                }
+                
+                card.innerHTML = htmlContent;
+                container.appendChild(card);
+                
+                if (index === activeIndices[0]) {
+                    setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+                }
+            });
+        }
+
+        // Hlavní kouzlo: vezme aktivních 9 adres a postaví z nich JEDNU souvislou trasu do Google Map
+        function openCurrentChunkInMaps() {
+            const activeIndices = getCurrentChunkIndices();
+            if (activeIndices.length === 0) return;
+
+            // Startovní bod necháme na aktuální poloze řidiče, pak naskládáme adresy za sebou
+            let mapsUrl = "https://www.google.com/maps/dir/Current+Location";
+            
+            activeIndices.forEach(index => {
+                mapsUrl += "/" + encodeURIComponent(routeData.addresses[index]);
+            });
+
+            window.open(mapsUrl, '_blank');
+
+            // Hromadně je zatím neoznačujeme jako hotové, protože řidič je teprve jede. 
+            // Automaticky se označí jako vyřízené až tehdy, když se klikne na nový blok, 
+            // nebo je můžeš nechat "pending" a ručně odbavovat. Pro plynulost: po rozjetí trasy 
+            // je můžeme nechat svítit, a až odjedeš blok, v aplikaci je potvrdíš. 
+            // Aby to bylo blbuvzdorné, uděláme to tak, že ty, co jsi poslal do map, se po kliknutí 
+            // označí jako "done", aby ti aplikace rovnou připravila další blok.
+            
+            activeIndices.forEach(index => {
+                routeData.states[index] = 'done';
+            });
+            saveToStorage();
+            // Počkáme chvíli s překreslením, aby stihlo vyskočit okno s mapou
+            setTimeout(renderRoute, 1000);
+        }
+
+        function skipAddress(index) {
+            event.stopPropagation(); // Zabránit nechtěnému kliku na kartu
+            routeData.states[index] = 'skipped';
+            saveToStorage();
+            renderRoute();
+            
+            // Pokud jsi vyhodil adresu z aktuálního bloku, musíme vygenerovat nové mapy, 
+            // takže pokud už řidič měl mapu otevřenou, upozorníme ho, ať si ji otevře znovu
+            alert('Adresa vyřazena. Klikni znovu na zelené tlačítko pro načtení opravené trasy bez této zastávky.');
+        }
+
+        function resetApp() {
+            if (confirm('Smazat trasu a začít znovu?')) {
+                localStorage.removeItem('rozvoz_chunk_data');
+                location.reload();
+            }
+        }
+    </script>
+</body>
+</html>
