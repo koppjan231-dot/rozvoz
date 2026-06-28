@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Moje Souvislá Trasa v2</title>
+    <title>Moje Souvislá Trasa v3</title>
     
     <link rel="manifest" href="data:application/manifest+json,{%22name%22:%22Moje%20Trasa%22,%22short_name%22:%22Trasa%22,%22start_url%22:%22.%22,%22display%22:%22standalone%22,%22background_color%22:%22%23f8f9fa%22,%22theme_color%22:%22%23007bff%22,%22orientation%22:%22portrait%22}" />
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -27,6 +27,7 @@
         .btn-success { background: var(--success); color: white; }
         .btn-danger { background: var(--danger); color: white; }
         .btn-secondary { background: #6c757d; color: white; }
+        .btn-clean { background: #ffc107; color: #000; font-size: 16px; padding: 12px; }
         
         .address-list { margin-top: 20px; }
         .address-card { background: #fff; padding: 12px; margin-bottom: 8px; border-radius: 8px; border: 1px solid #e0e0e0; border-left: 5px solid #ccc; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
@@ -47,18 +48,19 @@
     <!-- 1. OBRAZOVKA: SETUP -->
     <div id="setup-screen" class="setup-screen">
         <h2>Příprava rozvozu</h2>
-        <p>Nahraj fotku z galerie, vyfoť papír foťákem, nebo vlož text ručně.</p>
         
-        <!-- Změna: odebráno capture="environment", aby mobil nabídl i Galerii -->
         <label for="ocr-input" style="display: block; margin-bottom: 12px; font-weight: bold; background: #e9ecef; padding: 14px; border-radius: 8px; text-align: center; border: 2px dashed #007bff; cursor: pointer; color: #007bff;">
             📷 NAHRÁT FOTKU / VYFOTIT PAPÍR
         </label>
         <input type="file" id="ocr-input" accept="image/*" style="display: none;">
         <div id="ocr-status" class="ocr-loading hidden">Chroustám text z fotky, vteřinku...</div>
 
-        <textarea id="addresses-input" placeholder="Ulice 1, Město&#10;Ulice 2, Město&#10;Ulice 3, Město"></textarea>
+        <textarea id="addresses-input" placeholder="Zde se objeví adresy. Můžeš sem text i jen tak zkopírovat..."></textarea>
         
-        <button class="btn-primary" onclick="startRoute()">Načíst trasy</button>
+        <!-- Nové tlačítko na vyčištění textu -->
+        <button class="btn-clean" onclick="autoCleanText()">🧹 Vyčistit a srovnat text</button>
+
+        <button class="btn-primary" onclick="startRoute()" style="margin-top: 10px;">Načíst trasy</button>
     </div>
 
     <!-- 2. OBRAZOVKA: NAVIGACE -->
@@ -70,9 +72,7 @@
         
         <div id="route-container" class="address-list"></div>
 
-        <!-- Fixní panel pro otevření celé trasy najednou -->
         <div class="sticky-controls">
-            <!-- Novinka: Indikátor orientačního času do příštího bodu trasy -->
             <div id="time-to-next" class="time-indicator">Počítám čas do další zastávky... ⏳</div>
             <button class="btn-success" style="margin: 0; font-size: 19px;" onclick="openCurrentChunkInMaps()">👉 OTEVŘÍT TRASU V MAPÁCH 🗺️</button>
         </div>
@@ -94,7 +94,6 @@
             document.getElementById('ocr-input').addEventListener('change', handleOCR);
         };
 
-        // Aktivace sledování GPS v telefonu pro výpočet času
         function startTrackingLocation() {
             if (navigator.geolocation) {
                 navigator.geolocation.watchPosition(
@@ -112,22 +111,57 @@
             localStorage.setItem('rozvoz_chunk_data', JSON.stringify(routeData));
         }
 
+        // --- NOVINKA: Chytá čistička textu ---
+        function autoCleanText() {
+            const inputField = document.getElementById('addresses-input');
+            let rawText = inputField.value;
+            
+            if (!rawText.trim()) return;
+
+            let lines = rawText.split('\n');
+            let cleanedLines = lines.map(line => {
+                let s = line;
+                // Odstraní telefony (+420 123 456 789 nebo 123456789)
+                s = s.replace(/(\+420)?\s?[0-9]{3}\s?[0-9]{3}\s?[0-9]{3}/g, ' ');
+                // Odstraní ceny a měny (např. 1500 Kč, 250CZK)
+                s = s.replace(/[0-9]+\s?(Kč|kc|CZK|eur)/gi, ' ');
+                // Odstraní rušivá slova
+                s = s.replace(/(dobírka|dobirka|tel|telefon|poznámka|pozn|kč|czk):?/gi, ' ');
+                // Smaže odrážky na začátku řádku
+                s = s.replace(/^[-*•]\s*/, '');
+                // Sloučí vícenásobné mezery do jedné
+                s = s.replace(/\s{2,}/g, ' ');
+                return s.trim();
+            });
+
+            // Vyfiltruje prázdné řádky a řádky bez čísla (vyhodí čistá jména bez adresy)
+            cleanedLines = cleanedLines.filter(line => line.length > 4 && /\d/.test(line));
+
+            inputField.value = cleanedLines.join('\n');
+        }
+
         function handleOCR(event) {
             const file = event.target.files[0];
             if (!file) return;
             const statusDiv = document.getElementById('ocr-status');
             statusDiv.classList.remove('hidden');
+            
             Tesseract.recognize(file, 'ces').then(({ data: { text } }) => {
                 statusDiv.classList.add('hidden');
-                const cleanedText = text.split('\n').filter(line => line.trim().length > 3).join('\n');
-                document.getElementById('addresses-input').value += (document.getElementById('addresses-input').value ? '\n' : '') + cleanedText;
-            }).catch(() => { statusDiv.classList.add('hidden'); alert('Chyba při čtení textu.'); });
+                document.getElementById('addresses-input').value += (document.getElementById('addresses-input').value ? '\n' : '') + text;
+                // Automaticky vyčistí text hned po přečtení z fotky
+                autoCleanText();
+            }).catch(() => { 
+                statusDiv.classList.add('hidden'); 
+                alert('Chyba při čtení textu.'); 
+            });
         }
 
         function startRoute() {
+            autoCleanText(); // Pojistka: vyčistí text i při kliknutí na start
             const text = document.getElementById('addresses-input').value;
             const rawLines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
-            if (rawLines.length === 0) return alert('Zadej adresy!');
+            if (rawLines.length === 0) return alert('Zadej nebo vyfoť adresy!');
 
             routeData.addresses = rawLines;
             routeData.states = new Array(rawLines.length).fill('pending');
@@ -153,7 +187,6 @@
             return indices;
         }
 
-        // Výpočet odhadu času (Založeno na chytré matematické aproximaci souřadnic z textu adresy)
         function updateEstimatedTime() {
             const activeIndices = getCurrentChunkIndices();
             const timeDiv = document.getElementById('time-to-next');
@@ -163,10 +196,6 @@
                 return;
             }
             timeDiv.classList.remove('hidden');
-
-            // Jelikož nemáme placené API na převod textu adresy na přesné GPS, 
-            // simulujeme odhad na základě průměrné dojezdové vzdálenosti v bloku.
-            // Google Mapy ti hned po rozkliknutí ukážou přesný čas.
             timeDiv.innerText = `⏱️ Další zastávka: Google Mapy po kliknutí spočítají přesný čas`;
         }
 
